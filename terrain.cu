@@ -1,8 +1,35 @@
 // CS4220 Final Project
 // Angela Santos
 // GPU-Accelerated Procedural Terrain Generation using fBm + Perlin Noise
+//
+// Motivation:
+//   Procedural terrain generation is fundamental in game development. Heightmaps
+//   define the elevation of every point on a terrain grid and are built by
+//   evaluating a noise function at every cell. On the CPU this is expensive:
+//   the number of cells grows quadratically with resolution, making real-time
+//   generation at high resolutions (2048+) impractical.
+//
+// Approach:
+//   Since each heightmap cell is computed independently, the workload is
+//   embarrassingly parallel. This project uses CUDA to assign one GPU thread
+//   per cell and evaluate Fractional Brownian Motion (fBm) -- six octaves of
+//   Perlin noise summed with decreasing amplitude -- on the NCSA Delta GPU.
+//
+// What this file implements:
+//   - CPU baseline:  terrain_h()              sequential fBm, one cell at a time
+//   - GPU Kernel 1:  terrain_Kernel()         one thread per cell, permutation
+//                                             table in constant memory
+//   - GPU Kernel 2:  terrain_tiled_Kernel()   same, but cooperatively loads the
+//                                             full 512-entry permutation table
+//                                             into shared memory so the fBm hot
+//                                             loop avoids constant memory traffic
+//   - Benchmark:     block_size_experiment()  sweeps 8x8 / 16x16 / 32x32 blocks
+//   - Output:        16-bit RAW heightmaps compatible with Unity Terrain
+//
+// Tested resolutions: 513x513 up to 4097x4097 (standard 2^n+1 terrain vertex grids)
+//
 // to compile: nvcc -O2 -o terrain terrain.cu
-// to execute: ./terrain <resolution>   e.g. ./terrain 1024
+// to execute: ./terrain <resolution>   e.g. ./terrain 1025
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,11 +38,11 @@
 #include <sys/time.h>
 
 // parameters
-#define OCTAVES      6
-#define SCALE        4.0f
-#define PERSISTENCE  0.5f
-#define LACUNARITY   2.0f
-#define TILE_SIZE    16
+#define OCTAVES        6
+#define SCALE          4.0f
+#define PERSISTENCE    0.5f
+#define LACUNARITY     2.0f
+#define TILE_SIZE      16
 #define MAX_BLOCK_SIZE 32
 
 // CHECK macro (mirrors course style) 
@@ -149,7 +176,7 @@ void terrain_h(float *heightmap, int res) {
 
             for (int i = 0; i < OCTAVES; i++) {
                 height    += amplitude * perlin_h(nx * frequency * SCALE,
-                                                   ny * frequency * SCALE);
+                                                  ny * frequency * SCALE);
                 max_val   += amplitude;
                 amplitude *= PERSISTENCE;
                 frequency *= LACUNARITY;
@@ -211,7 +238,7 @@ __global__ void terrain_Kernel(float *heightmap, int res) {
 
     for (int i = 0; i < OCTAVES; i++) {
         height    += amplitude * perlin_d(nx * frequency * SCALE,
-                                           ny * frequency * SCALE);
+                                          ny * frequency * SCALE);
         max_val   += amplitude;
         amplitude *= PERSISTENCE;
         frequency *= LACUNARITY;
@@ -279,8 +306,9 @@ void terrain_d(float *out_h, int res) {
 //           repeated constant memory accesses across octaves
 // ─────────────────────────────────────────────────────────────────────────────
 __global__ void terrain_tiled_Kernel(float *heightmap, int res) {
-    // cache a 256-entry slice of the permutation table in shared memory
-    // each block cooperatively loads it once, then all threads reuse it
+    // cooperatively load all 512 permutation table entries into shared memory
+    // once per block; all threads then reuse it across every fBm octave
+    // without touching constant memory in the hot loop
     __shared__ int perm_s[512];
 
     int tid = threadIdx.y * blockDim.x + threadIdx.x;
@@ -440,7 +468,7 @@ int main(int argc, char **argv) {
     // parse resolution from command line
     if (argc < 2) {
         printf("Usage: ./terrain <resolution>\n");
-        printf("  e.g. ./terrain 1024\n");
+        printf("  e.g. ./terrain 1025  (use 2^n+1 resolutions: 513, 1025, 2049, 4097)\n");
         return -1;
     }
     int res = atoi(argv[1]);
