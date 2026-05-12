@@ -1,0 +1,32 @@
+Terrain resolution: 4097 x 4097 (16785409 cells)
+
+terrain on CPU:                                         0.769434 s
+
+[Kernel 1: GPU basic (constant memory)]
+	 cudaMalloc:                                                  0.000334 s
+	 cudaMemcpy (H2D, permutation table):                         0.002706 s
+	 terrain_Kernel<<<(257,257,1),(16,16,1)>>>:                   0.000745 s
+	 cudaMemcpy (D2H, heightmap):                                 0.010268 s
+terrain on GPU (kernel 1 total):                        0.014248 s
+
+[Kernel 2: GPU tiled (shared memory + constant memory)]
+	 cudaMalloc:                                                  0.001063 s
+	 cudaMemcpy (H2D, permutation table):                         0.000134 s
+	 terrain_tiled_Kernel<<<(257,257,1),(16,16,1)>>>:             0.001121 s
+	 cudaMemcpy (D2H, heightmap):                                 0.009530 s
+terrain_tiled on GPU (kernel 2 total):                  0.012025 s
+
+[Block size experiment: GPU basic kernel]
+	 block        grid               kernel time (s)   
+	 8           x8       ( 513, 513)        0.000708
+	 16          x16      ( 257, 257)        0.000713
+	 32          x32      ( 129, 129)        0.000824
+
+Saved: terrain_cpu_4097.raw
+Saved: terrain_gpu_4097.raw
+Saved: terrain_tiled_4097.raw
+
+Verifying results (terrain_d vs CPU)...		TEST PASSED
+
+Verifying results (terrain_tiled_d vs CPU)...	TEST PASSED
+

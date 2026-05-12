@@ -71,11 +71,12 @@ nvcc -O2 -o terrain terrain.cu
 
 **Examples:**
 ```bash
-./terrain 513
-./terrain 1025
-./terrain 2049
-./terrain 4097
+./terrain 513  | tee results_513.txt
+./terrain 1025 | tee results_1025.txt
+./terrain 2049 | tee results_2049.txt
+./terrain 4097 | tee results_4097.txt
 ```
+do `| tee results_<resolution>.txt` to save results in a txt file.
 
 ### What it prints
 
