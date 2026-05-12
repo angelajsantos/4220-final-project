@@ -38,12 +38,12 @@
 #include <sys/time.h>
 
 // parameters
-#define OCTAVES        6
-#define SCALE          4.0f
-#define PERSISTENCE    0.5f
-#define LACUNARITY     2.0f
-#define TILE_SIZE      16
-#define MAX_BLOCK_SIZE 32
+#define OCTAVES        6        // number of noise layers stacked together
+#define SCALE          4.0f     // zooms noise, higher = more zoomed out terrain features
+#define PERSISTENCE    0.5f     // octave has half the amp so coarse features dominate
+#define LACUNARITY     2.0f     // octave runs at double the freq so it adds finer detail
+#define TILE_SIZE      16       // default thread block dimension (16x16 = 256 threads per block)
+#define MAX_BLOCK_SIZE 32       // upper bound for block size experiment
 
 // CHECK macro (mirrors course style) 
 #define CHECK(call) {                                                           \
@@ -54,11 +54,11 @@
         exit(-1);                                                               \
     }                                                                           \
 }
-
-// ken perlin's reference permutation table
+ 
 // stored in constant memory so all threads read from fast cached broadcast
-__constant__ int PERM_d[512];
+__constant__ int PERM_d[512];   // lives in device (gpu) constant memory, table will be copied to here
 
+// ken perlin's hardcoded permutation table, a canonical reference implementation in host (cpu) memory
 const int PERM_h[512] = {
     151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,
     140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,
@@ -93,16 +93,16 @@ const int PERM_h[512] = {
     81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157,
     184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,
     222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180
-};
+};  
 
-// cpu timer
+// cpu timer used to time cpu generation and total gpu wrapper calls
 double myCPUTimer() {
     struct timeval tp;
     gettimeofday(&tp, NULL);
     return (double)tp.tv_sec + (double)tp.tv_usec / 1.0e6;
 }
 
-// verify: check CPU vs GPU outputs are within tolerance 
+// verify: compares cpu and cpu heightmaps element-by-element within a tolerance
 bool verify(float *cpu_out, float *gpu_out, int res) {
     const float tol = 1e-4f;
     for (int i = 0; i < res * res; i++) {
@@ -117,13 +117,13 @@ bool verify(float *cpu_out, float *gpu_out, int res) {
     return true;
 }
 
-// save 16-bit RAW (Unity Terrain-compatible) 
+// writes the heightmap as a 16-bit RAW file (Unity Terrain-compatible) 
 void save_raw(float *heightmap, int res, const char *filename) {
     FILE *f = fopen(filename, "wb");
     if (!f) { printf("Error: could not open %s\n", filename); return; }
     for (int i = 0; i < res * res; i++) {
-        float h = fminf(fmaxf(heightmap[i], 0.0f), 1.0f);
-        uint16_t val = (uint16_t)(h * 65535.0f);
+        float h = fminf(fmaxf(heightmap[i], 0.0f), 1.0f);   // clamp before cast to prevent uint16 overflow
+        uint16_t val = (uint16_t)(h * 65535.0f);            // map [0, 1] -> [0, 65535]
         fwrite(&val, sizeof(uint16_t), 1, f);
     }
     fclose(f);
@@ -135,28 +135,32 @@ void save_raw(float *heightmap, int res, const char *filename) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 static float fade_h(float t) {
-    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
-}
+    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); // perlin's smoothstep curve 6t^5 - 15t^4 + 10t^3
+}   
 static float lerp_h(float a, float b, float t) {
-    return a + t * (b - a);
+    return a + t * (b - a);     // linear interpolation between a and b by factor t 
 }
+// picks one of 8 gradient directions based on the low 3 bits of hash
 static float grad_h(int hash, float x, float y) {
-    int h = hash & 7;
+    int h = hash & 7;                               // use only 3 bits -> 8 possible gradients 
     float u = (h < 4) ? x : y;
     float v = (h < 4) ? y : x;
-    return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
+    return ((h & 1) ? -u : u) + ((h & 2) ? -v : v); // sign based on bits 0 and 1
 }
+// evaluates 2D perlin noise at (x, y) on the cpu
 static float perlin_h(float x, float y) {
-    int xi = (int)floorf(x) & 255;
-    int yi = (int)floorf(y) & 255;
-    float xf = x - floorf(x);
+    int xi = (int)floorf(x) & 255;  // integer grid cell x, wrapped to [0, 255]
+    int yi = (int)floorf(y) & 255;  // integer grid cell y, wrapped to [0, 255]
+    float xf = x - floorf(x);       // fractional offset within cell [0, 1]
     float yf = y - floorf(y);
-    float u  = fade_h(xf);
-    float v  = fade_h(yf);
+    float u  = fade_h(xf);          // smoothed x offset
+    float v  = fade_h(yf);          // smoothed y offset
+    // hash all four corner of the unit sqaure using the perm table as a 2d hash
     int aa = PERM_h[PERM_h[xi]     + yi];
     int ab = PERM_h[PERM_h[xi]     + yi + 1];
     int ba = PERM_h[PERM_h[xi + 1] + yi];
     int bb = PERM_h[PERM_h[xi + 1] + yi + 1];
+    //interpolate gradient values across x, then across y 
     float x1 = lerp_h(grad_h(aa, xf,       yf      ), grad_h(ba, xf-1.0f, yf      ), u);
     float x2 = lerp_h(grad_h(ab, xf,       yf-1.0f ), grad_h(bb, xf-1.0f, yf-1.0f ), u);
     return lerp_h(x1, x2, v);
@@ -166,21 +170,22 @@ static float perlin_h(float x, float y) {
 void terrain_h(float *heightmap, int res) {
     for (int row = 0; row < res; row++) {
         for (int col = 0; col < res; col++) {
-            float nx = (float)col / (float)res;
+            float nx = (float)col / (float)res; // normalize to [0, 1] so scale controls zoom
             float ny = (float)row / (float)res;
 
             float height    = 0.0f;
-            float amplitude = 1.0f;
-            float frequency = 1.0f;
-            float max_val   = 0.0f;
+            float amplitude = 1.0f; // starts at 1, halved each octave (persistence)
+            float frequency = 1.0f; // sstarts at 1, doubled each octave (lacunarity)
+            float max_val   = 0.0f; // tracks sum of amp for normalization
 
             for (int i = 0; i < OCTAVES; i++) {
                 height    += amplitude * perlin_h(nx * frequency * SCALE,
                                                   ny * frequency * SCALE);
                 max_val   += amplitude;
-                amplitude *= PERSISTENCE;
-                frequency *= LACUNARITY;
+                amplitude *= PERSISTENCE;   // each octave contributes less (0.5^i)
+                frequency *= LACUNARITY;    // each octave adds finer detail (2^i)
             }
+            // normalize: divide by max_val to undo amplitude accumulation then remap from [-1, 1] to [0, 1]
             heightmap[row * res + col] = (height / max_val + 1.0f) / 2.0f;
         }
     }
@@ -209,7 +214,7 @@ __device__ float perlin_d(float x, float y) {
     float yf = y - floorf(y);
     float u  = fade_d(xf);
     float v  = fade_d(yf);
-    int aa = PERM_d[PERM_d[xi]     + yi];
+    int aa = PERM_d[PERM_d[xi]     + yi];       // gpu version of perlin noise, reading from PERM_d
     int ab = PERM_d[PERM_d[xi]     + yi + 1];
     int ba = PERM_d[PERM_d[xi + 1] + yi];
     int bb = PERM_d[PERM_d[xi + 1] + yi + 1];
@@ -223,19 +228,20 @@ __device__ float perlin_d(float x, float y) {
 //           reads permutation table directly from constant memory each access
 // ─────────────────────────────────────────────────────────────────────────────
 __global__ void terrain_Kernel(float *heightmap, int res) {
+    // each thread computes its own (col, row) from its block and thread indices
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     int row = blockIdx.y * blockDim.y + threadIdx.y;
 
-    if (col >= res || row >= res) return;
+    if (col >= res || row >= res) return;   // boundary check: discard threads that fall outside the heightmap
 
-    float nx = (float)col / (float)res;
+    float nx = (float)col / (float)res; // normalize coordinates to [0, 1]
     float ny = (float)row / (float)res;
 
     float height    = 0.0f;
     float amplitude = 1.0f;
     float frequency = 1.0f;
     float max_val   = 0.0f;
-
+    // fBm loop: stack octaves layers of perlin noise with increasing freq
     for (int i = 0; i < OCTAVES; i++) {
         height    += amplitude * perlin_d(nx * frequency * SCALE,
                                           ny * frequency * SCALE);
@@ -243,7 +249,7 @@ __global__ void terrain_Kernel(float *heightmap, int res) {
         amplitude *= PERSISTENCE;
         frequency *= LACUNARITY;
     }
-
+    // normalize and write result: row * res + col is the 1d index into the 2d grid
     heightmap[row * res + col] = (height / max_val + 1.0f) / 2.0f;
 }
 
@@ -252,36 +258,36 @@ void terrain_d(float *out_h, int res) {
     float *heightmap_d;
     int size = res * res * sizeof(float);
 
-    // cudaMalloc
+    // cudaMalloc, allocate and zero device memory for the ehightmap output
     double t0 = myCPUTimer();
     CHECK(cudaMalloc((void**)&heightmap_d, size));
     CHECK(cudaMemset(heightmap_d, 0, size));
     double t_malloc = myCPUTimer() - t0;
 
-    // copy permutation table to constant memory
+    // copy permutation table to constant memory (H2D transfer)
     t0 = myCPUTimer();
     CHECK(cudaMemcpyToSymbol(PERM_d, PERM_h, 512 * sizeof(int)));
     CHECK(cudaDeviceSynchronize());
     double t_h2d = myCPUTimer() - t0;
 
-    // launch kernel
+    // launch kernel, integer ceiling ensures we cover every cell even if  if res % TILE_SIZE != 0
     dim3 blockDim(TILE_SIZE, TILE_SIZE);
     dim3 gridDim((res + TILE_SIZE - 1) / TILE_SIZE,
                  (res + TILE_SIZE - 1) / TILE_SIZE);
-
+    // use cuda events for kernel timing, more accurate than cpu timer for gpu execution
     cudaEvent_t ev_start, ev_stop;
     CHECK(cudaEventCreate(&ev_start));
     CHECK(cudaEventCreate(&ev_stop));
     CHECK(cudaEventRecord(ev_start));
     terrain_Kernel<<<gridDim, blockDim>>>(heightmap_d, res);
-    CHECK(cudaGetLastError());
+    CHECK(cudaGetLastError());              // catch any kernel launch config errors
     CHECK(cudaEventRecord(ev_stop));
-    CHECK(cudaEventSynchronize(ev_stop));
+    CHECK(cudaEventSynchronize(ev_stop));   // block cpu until gpu kernel finishes
     float kernel_ms = 0.0f;
     CHECK(cudaEventElapsedTime(&kernel_ms, ev_start, ev_stop));
     double t_kernel = kernel_ms / 1000.0;
 
-    // copy result back to host
+    // copy result back to host (D2H transfer)
     t0 = myCPUTimer();
     CHECK(cudaMemcpy(out_h, heightmap_d, size, cudaMemcpyDeviceToHost));
     CHECK(cudaDeviceSynchronize());
@@ -306,17 +312,18 @@ void terrain_d(float *out_h, int res) {
 //           repeated constant memory accesses across octaves
 // ─────────────────────────────────────────────────────────────────────────────
 __global__ void terrain_tiled_Kernel(float *heightmap, int res) {
-    // cooperatively load all 512 permutation table entries into shared memory
-    // once per block; all threads then reuse it across every fBm octave
-    // without touching constant memory in the hot loop
+    // shared memory: one copy of the full 512-entry table per block, is on-chip and shared by all threads in the same block
     __shared__ int perm_s[512];
 
+    // cooperatively load all 512 entries into shared memory before computing anything
+    // each thread loads entries spaced block_threads apart (strided loop)
+    // e.g. with 256 threads: thread 0 loads [0, 256], thread 1 loads [1, 257], etc.
     int tid = threadIdx.y * blockDim.x + threadIdx.x;
     int block_threads = blockDim.x * blockDim.y;
     for (int i = tid; i < 512; i += block_threads) {
         perm_s[i] = PERM_d[i];
     }
-    __syncthreads();
+    __syncthreads();    // barrier: all threads must finish loading before any thread starts computing
 
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     int row = blockIdx.y * blockDim.y + threadIdx.y;
@@ -413,7 +420,7 @@ void terrain_tiled_d(float *out_h, int res) {
     CHECK(cudaFree(heightmap_d));
 }
 
-// block size experiment: compares kernel time for different block sizes
+// block size experiment: compares kernel time for different block sizes to measure how thread block dimensions affect occupancy and kernel execution time
 void block_size_experiment(int res) {
     float *heightmap_d;
     int size = res * res * sizeof(float);
@@ -430,13 +437,14 @@ void block_size_experiment(int res) {
     for (int i = 0; i < nblocks; i++) {
         int b = blocks[i];
         dim3 blockDim(b, b);
+        // integer ceiling so every cell is covered regardless of res % b
         dim3 gridDim((res + b - 1) / b,
                      (res + b - 1) / b);
 
         cudaEvent_t ev_start, ev_stop;
         CHECK(cudaEventCreate(&ev_start));
         CHECK(cudaEventCreate(&ev_stop));
-        CHECK(cudaMemset(heightmap_d, 0, size));
+        CHECK(cudaMemset(heightmap_d, 0, size));    // reset output between runs
         CHECK(cudaEventRecord(ev_start));
         terrain_Kernel<<<gridDim, blockDim>>>(heightmap_d, res);
         CHECK(cudaGetLastError());
@@ -477,6 +485,8 @@ int main(int argc, char **argv) {
     printf("Terrain resolution: %d x %d (%d cells)\n\n", res, res, res * res);
 
     int size = res * res * sizeof(float);
+
+    // allocate three host buffers: one for each implementation's output
     float *out_cpu    = (float*)malloc(size);
     float *out_gpu    = (float*)malloc(size);
     float *out_tiled  = (float*)malloc(size);
@@ -490,13 +500,13 @@ int main(int argc, char **argv) {
 
     double startTime, endTime;
 
-    // CPU terrain generation 
+    // CPU terrain generation baseline and time it with timer
     startTime = myCPUTimer();
     terrain_h(out_cpu, res);
     endTime = myCPUTimer();
     printf("%-55s %f s\n", "terrain on CPU:", endTime - startTime);
 
-    // GPU kernel 1: basic 
+    // GPU kernel 1: constant memory with time
     printf("\n[Kernel 1: GPU basic (constant memory)]\n");
     startTime = myCPUTimer();
     terrain_d(out_gpu, res);
@@ -509,7 +519,8 @@ int main(int argc, char **argv) {
     terrain_tiled_d(out_tiled, res);
     endTime = myCPUTimer();
     printf("%-55s %f s\n", "terrain_tiled on GPU (kernel 2 total):", endTime - startTime);
-
+    
+    // run block size experiment to find optimal thread block configuration
     block_size_experiment(res);
 
     // save heightmaps
@@ -522,7 +533,7 @@ int main(int argc, char **argv) {
     snprintf(fname, sizeof(fname), "terrain_tiled_%d.raw", res);
     save_raw(out_tiled, res, fname);
 
-    // verify correctness
+    // verify correctness by checking if both gpu outputs match the cpu reference within floating point tolerance
     printf("\nVerifying results (terrain_d vs CPU)...\t\t");
     verify(out_cpu, out_gpu, res);
     printf("Verifying results (terrain_tiled_d vs CPU)...\t");

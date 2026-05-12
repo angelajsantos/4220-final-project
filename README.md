@@ -24,18 +24,18 @@ independently, so the problem maps perfectly onto one GPU thread per cell.
 
 | Function | Line | What it does |
 |---|---|---|
-| `terrain_h()` | ~166 | CPU sequential baseline |
-| `terrain_Kernel()` | ~225 | GPU Kernel 1 — constant memory |
-| `terrain_tiled_Kernel()` | ~308 | GPU Kernel 2 — shared memory (the optimization) |
-| `block_size_experiment()` | ~417 | Benchmark sweeping 8×8, 16×16, 32×32 block sizes |
-| `main()` | ~461 | Runs everything, saves `.raw` files, verifies correctness |
+| `terrain_h()` | ~170 | CPU sequential baseline |
+| `terrain_Kernel()` | ~230 | GPU Kernel 1 — constant memory |
+| `terrain_tiled_Kernel()` | ~314 | GPU Kernel 2 — shared memory (the optimization) |
+| `block_size_experiment()` | ~424 | Benchmark sweeping 8×8, 16×16, 32×32 block sizes |
+| `main()` | ~469 | Runs everything, saves `.raw` files, verifies correctness |
 
 ---
 
 ## Hardware / Software requirements
 
 - **GPU**: NVIDIA GPU with CUDA compute capability 6.0 or higher
-  (tested on NCSA Delta GPU cluster)
+  (tested on NCSA Delta GPU)
 - **CUDA Toolkit**: 11.0 or later
 - **OS**: Linux (uses `gettimeofday` from `<sys/time.h>`)
 - **Compiler**: `nvcc` (comes with the CUDA Toolkit)
