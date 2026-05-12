@@ -34,8 +34,7 @@ independently, so the problem maps perfectly onto one GPU thread per cell.
 
 ## Hardware / Software requirements
 
-- **GPU**: NVIDIA GPU with CUDA compute capability 6.0 or higher
-  (tested on NCSA Delta GPU)
+- **GPU**: NVIDIA  A40 (Ampere, compute capability 8.6, 48GB VRAM), tested on the NCSA Delta GPU cluster (gpuA40x4-interactive partition)
 - **CUDA Toolkit**: 11.0 or later
 - **OS**: Linux (uses `gettimeofday` from `<sys/time.h>`)
 - **Compiler**: `nvcc` (comes with the CUDA Toolkit)
@@ -44,20 +43,30 @@ No external libraries needed beyond the CUDA runtime and standard C library.
 
 ---
 
-## How to compile
+## Running on NCSA Delta
 
+### 1. SSH into Delta
 ```bash
+ssh <username>@login.delta.ncsa.illinois.edu
+```
+
+### 2. Interactive GPU job (srun)
+```bash
+srun --account=bchn-delta-gpu --partition=gpuA40x4-interactive \
+     --nodes=1 --gpus-per-node=1 --tasks=1 --tasks-per-node=16 \
+     --cpus-per-task=1 --mem=20g --pty bash
+```
+
+### 3. Load CUDA module and compile
+```bash
+module load cuda
 nvcc -O2 -o terrain terrain.cu
 ```
 
----
-
-## How to run
-
+### 4. Run
 ```bash
 ./terrain <resolution>
 ```
-
 `<resolution>` is one integer — the terrain will be `resolution × resolution` cells.
 
 **Examples:**
@@ -92,14 +101,3 @@ These are Unity Terrain-compatible and can be imported directly in Unity via
 > (e.g. 513, 1025, 2049, 4097). Use these values for output that's directly compatible with
 > Unity, Unreal, or any standard terrain tool.
 
----
-
-## Reproducing the benchmark from the project report
-
-Run at each resolution used in the paper:
-
-```bash
-for res in 513 1025 2049 4097; do
-    echo "=== $res ===" && ./terrain $res
-done
-```
