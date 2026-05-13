@@ -420,7 +420,8 @@ void terrain_tiled_d(float *out_h, int res) {
     CHECK(cudaFree(heightmap_d));
 }
 
-// block size experiment: compares kernel time for different block sizes to measure how thread block dimensions affect occupancy and kernel execution time
+// block size experiment: compares kernel time for different block sizes
+// for both GPU kernels to measure how block dimensions affect execution time
 void block_size_experiment(int res) {
     float *heightmap_d;
     int size = res * res * sizeof(float);
@@ -431,30 +432,46 @@ void block_size_experiment(int res) {
     CHECK(cudaMemcpyToSymbol(PERM_d, PERM_h, 512 * sizeof(int)));
     CHECK(cudaDeviceSynchronize());
 
-    printf("\n[Block size experiment: GPU basic kernel]\n");
-    printf("\t %-12s %-18s %-18s\n", "block", "grid", "kernel time (s)");
+    printf("\n[Block size experiment: GPU basic vs tiled kernel]\n");
+    printf("\t %-12s %-18s %-18s %-18s\n",
+           "block", "grid", "basic time (s)", "tiled time (s)");
 
     for (int i = 0; i < nblocks; i++) {
         int b = blocks[i];
+
         dim3 blockDim(b, b);
-        // integer ceiling so every cell is covered regardless of res % b
         dim3 gridDim((res + b - 1) / b,
                      (res + b - 1) / b);
+
+        float basic_ms = 0.0f;
+        float tiled_ms = 0.0f;
 
         cudaEvent_t ev_start, ev_stop;
         CHECK(cudaEventCreate(&ev_start));
         CHECK(cudaEventCreate(&ev_stop));
-        CHECK(cudaMemset(heightmap_d, 0, size));    // reset output between runs
+
+        // GPU 1: basic kernel 
+        CHECK(cudaMemset(heightmap_d, 0, size));
         CHECK(cudaEventRecord(ev_start));
         terrain_Kernel<<<gridDim, blockDim>>>(heightmap_d, res);
         CHECK(cudaGetLastError());
         CHECK(cudaEventRecord(ev_stop));
         CHECK(cudaEventSynchronize(ev_stop));
-        float kernel_ms = 0.0f;
-        CHECK(cudaEventElapsedTime(&kernel_ms, ev_start, ev_stop));
+        CHECK(cudaEventElapsedTime(&basic_ms, ev_start, ev_stop));
 
-        printf("\t %-12dx%-7d (%4d,%4d)        %f\n",
-               b, b, gridDim.x, gridDim.y, kernel_ms / 1000.0f);
+        // GPU 2: tiled/shared-memory kernel
+        CHECK(cudaMemset(heightmap_d, 0, size));
+        CHECK(cudaEventRecord(ev_start));
+        terrain_tiled_Kernel<<<gridDim, blockDim>>>(heightmap_d, res);
+        CHECK(cudaGetLastError());
+        CHECK(cudaEventRecord(ev_stop));
+        CHECK(cudaEventSynchronize(ev_stop));
+        CHECK(cudaEventElapsedTime(&tiled_ms, ev_start, ev_stop));
+
+        printf("\t %-12dx%-7d (%4d,%4d)        %-18f %-18f\n",
+               b, b, gridDim.x, gridDim.y,
+               basic_ms / 1000.0f,
+               tiled_ms / 1000.0f);
 
         CHECK(cudaEventDestroy(ev_start));
         CHECK(cudaEventDestroy(ev_stop));

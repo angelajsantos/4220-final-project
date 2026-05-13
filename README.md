@@ -28,7 +28,7 @@ independently, so the problem maps perfectly onto one GPU thread per cell.
 | `terrain_Kernel()` | ~230 | GPU Kernel 1 — constant memory |
 | `terrain_tiled_Kernel()` | ~314 | GPU Kernel 2 — shared memory (the optimization) |
 | `block_size_experiment()` | ~424 | Benchmark sweeping 8×8, 16×16, 32×32 block sizes |
-| `main()` | ~469 | Runs everything, saves `.raw` files, verifies correctness |
+| `main()` | ~486 | Runs everything, saves `.raw` files, verifies correctness |
 
 ---
 
